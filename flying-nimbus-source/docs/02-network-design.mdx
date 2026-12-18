@@ -9,10 +9,10 @@ sidebar_position: 3
 
 ## Design Goals
 
-Before continuing on to further implementation details, I think its important to lay out some goals to work towards. The following represent the technical requirements I'll be working towards in the system design:
+Before continuing on to further implementation details, I think it's important to lay out some goals to work towards. The following represent the technical requirements I'll be working towards in the system design:
 
 - A Proxmox cluster needs to be created.
-- The system needs to be able to accessed and managed remotely from the jumpbox, with no external peripherals.
+- The system needs to be able to be accessed and managed remotely from the jumpbox, with no external peripherals.
 - A functional Kubernetes cluster needs to be created within Proxmox.
 - VMs to host Kubernetes should be provisioned by Terraform (or in this case, [OpenTofu](https://opentofu.org/) - a community-supported fork of Terraform).
 - Post-deploy config of the VMs, including bootstrapping Kubernetes, should be performed by [Ansible](https://docs.ansible.com/).
@@ -57,7 +57,7 @@ All of the networking is going to be performed by the SonicWall. This gives us a
 
 :::note
 
-My initial thoughts on networking involved having the Proxmox environment as a closed system with no WAN access. Although this is a neat concept and could be done with a bit of effort, I didn't feel that the effort added alot to the project.
+My initial thoughts on networking involved having the Proxmox environment as a closed system with no WAN access. Although this is a neat concept and could be done with a bit of effort, I didn't feel that the effort added a lot to the project.
 
 :::
 
@@ -91,7 +91,7 @@ I do still think it is worth setting up both hosts as a cluster - the combined c
 
 To achieve clean internal name resolution (as opposed to using a host file on every system), I'll need to set up DNS.
 
-I knew I was going to be setting up my own custom domain for this website, so I went ahead and registered **discotechnology.net** at [Porkbun](https://porkbun.com/). I found their platform to be extermely easy to work with for a setup like this, as they have easy to manage DNS and a free wildcard certificate.
+I knew I was going to be setting up my own custom domain for this website, so I went ahead and registered **discotechnology.net** at [Porkbun](https://porkbun.com/). I found their platform to be extremely easy to work with for a setup like this, as they have easy to manage DNS and a free wildcard certificate.
 
 Everything internally can go on a subdomain of discotechnology.net, so I can have piece of mind that no one else would be able to use it elsewhere and have ease of certificate trust without having to set up my own CA.
 
@@ -111,7 +111,7 @@ I found various documentation that suggested running BIND and resolved at the sa
 
 For ease of testing, I'll be deploying the [Docker Voting App](https://bday2021.play-with-docker.com/voting-app/). The linked guide has a great explanation and diagrams of the app, so I will avoid repeating them here.
 
-This app will be useful to test with because it is extremly simple to verify that it's working, and it will serve as a good demonstration of the system's capability of presenting multiple app frontends via the same IP over standard ports.
+This app will be useful to test with because it is extremely simple to verify that it's working, and it will serve as a good demonstration of the system's capability of presenting multiple app frontends via the same IP over standard ports.
 
 
 

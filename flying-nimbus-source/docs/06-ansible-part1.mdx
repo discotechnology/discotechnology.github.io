@@ -1,0 +1,459 @@
+---
+id: 06-ansible-part1
+title: 06 — Bootstrapping Kubernetes with Ansible
+sidebar_label: 06 — Bootstrapping Kubernetes with Ansible
+sidebar_position: 7
+---
+
+# 04 — Bootstrapping Kubernetes with Ansible
+
+## Ansible directory structure
+
+At the end of this stage, the relevant Ansible files are organized like this:
+
+```text
+ansible/
+├── ansible.cfg
+├── inventory/
+│   └── hosts.yaml
+└── playbooks/
+    ├── connectivity.yaml
+    ├── baseline.yaml
+    ├── cluster-bootstrap.yaml
+    └── admin-tools.yaml
+```
+
+## What this part does
+
+After OpenTofu creates the Ubuntu virtual machines, the playbooks configure the
+operating systems and bootstrap Kubernetes. Ansible makes it possible to repeat
+the configuration across all three nodes.
+
+The playbooks run individually in this order:
+
+1. `connectivity.yaml` confirms that Ansible can reach the nodes.
+2. `baseline.yaml` installs the operating-system and Kubernetes prerequisites.
+3. `cluster-bootstrap.yaml` initializes Kubernetes, installs Calico, and joins
+   the workers.
+4. `admin-tools.yaml` installs kubectl and Helm on `P-FN-LOOKOUT`.
+
+The inventory is kept in `inventory/hosts.yaml`, and the playbooks run from the
+Ansible directory on `P-FN-LOOKOUT`.
+
+## Preparing Ansible
+
+Ansible runs on `P-FN-LOOKOUT`, and an `ansible.cfg` file defines the default
+inventory, SSH user, and private key:
+
+```ini
+[defaults]
+inventory = ./inventory/hosts.yaml
+remote_user = ubuntu
+private_key_file = ~/.ssh/flying-nimbus
+interpreter_python = auto_silent
+retry_files_enabled = false
+timeout = 10
+host_key_checking = false
+
+[privilege_escalation]
+become = true
+become_method = sudo
+become_ask_pass = false
+```
+
+Host-key checking is disabled for this local lab because the VMs are frequently
+destroyed and recreated during development. Recreating a VM also recreates its
+SSH host keys, which otherwise causes Ansible to stop when it sees a changed
+key.
+
+:::note
+
+Disabling host-key checking is convenient for this isolated lab, but it is not
+an appropriate trust model for a production environment.
+
+:::
+
+## Defining the inventory - hosts.yaml
+
+The inventory groups the three nodes into control-plane and worker groups in
+`inventory/hosts.yaml`:
+
+```yaml
+all:
+  children:
+    kubernetes:
+      children:
+        control_plane:
+          hosts:
+            v-fn-controlplane:
+              ansible_host: 10.1.1.1
+              kubernetes_role: control_plane
+
+        workers:
+          hosts:
+            v-fn-worker1:
+              ansible_host: 10.1.1.2
+              kubernetes_role: worker
+            v-fn-worker2:
+              ansible_host: 10.1.1.3
+              kubernetes_role: worker
+```
+
+The inventory variables supply the values shared by the Kubernetes nodes:
+
+```yaml
+      vars:
+        ansible_user: ubuntu
+        ansible_become: true
+        ansible_python_interpreter: /usr/bin/python3
+        kubernetes_dns_domain: nimbus.discotechnology.net
+        kubernetes_dns_server: 192.168.100.10
+        kubernetes_gateway: 10.1.1.254
+        kubernetes_network_cidr: 10.1.1.0/24
+        kubernetes_pod_cidr: 172.16.0.0/16
+        kubernetes_service_cidr: 172.17.0.0/16
+        kubernetes_cni: calico
+        calico_version: "v3.33.0"
+        kubernetes_minor_version: "1.37"
+        kubernetes_apt_repository: "https://pkgs.k8s.io/core:/stable:/v1.37/deb/"
+        kubernetes_container_runtime: containerd
+```
+
+## Confirming node connectivity - connectivity.yaml
+
+The first playbook is `connectivity.yaml`. Its purpose is deliberately simple:
+make sure Ansible can connect to all three nodes and report their identities.
+
+```yaml
+---
+- name: Verify Flying Nimbus node connectivity
+  hosts: kubernetes
+  gather_facts: true
+  become: false
+
+  tasks:
+    - name: Confirm Ansible can reach the node
+      ansible.builtin.ping:
+
+    - name: Report node identity
+      ansible.builtin.debug:
+        msg:
+          - "Node: {{ inventory_hostname }}"
+          - "Address: {{ ansible_host }}"
+          - "Operating system: {{ ansible_distribution }} {{ ansible_distribution_version }}"
+          - "Kernel: {{ ansible_kernel }}"
+```
+
+The playbook runs from the `ansible` directory:
+
+```bash
+ansible-playbook playbooks/connectivity.yaml
+```
+
+During development, this check is useful after rebuilding the VMs because it
+separates SSH and cloud-init problems from Ansible task problems.
+
+## Preparing Ubuntu nodes for Kubernetes - baseline.yaml
+
+The `baseline.yaml` playbook prepares every Kubernetes node before `kubeadm`
+runs. The desired outcome is a consistent operating-system baseline on the
+control plane and both workers.
+
+### Hostnames and local name resolution
+
+The playbook set each hostname from the inventory name and added the Kubernetes
+node names to `/etc/hosts`:
+
+```yaml
+- name: Set the node hostname
+  ansible.builtin.hostname:
+    name: "{{ inventory_hostname }}"
+
+- name: Add Flying Nimbus node names to /etc/hosts
+  ansible.builtin.blockinfile:
+    path: /etc/hosts
+    marker: "# {mark} FLYING NIMBUS KUBERNETES HOSTS"
+    block: |
+      10.1.1.1 v-fn-controlplane.nimbus.discotechnology.net v-fn-controlplane
+      10.1.1.2 v-fn-worker1.nimbus.discotechnology.net v-fn-worker1
+      10.1.1.3 v-fn-worker2.nimbus.discotechnology.net v-fn-worker2
+```
+
+### Swap and packages
+
+The playbook disables active swap and comments out swap entries in `/etc/fstab`,
+since swap can interfere with kubelet operation.
+
+It then installs the baseline packages, containerd, chrony, and the networking
+utilities required by Kubernetes:
+
+```yaml
+- name: Install baseline and Kubernetes prerequisites
+  ansible.builtin.apt:
+    name:
+      - apt-transport-https
+      - ca-certificates
+      - chrony
+      - conntrack
+      - containerd
+      - curl
+      - ebtables
+      - ethtool
+      - gpg
+      - iproute2
+      - iptables
+      - socat
+    state: present
+    update_cache: true
+    cache_valid_time: 3600
+```
+
+The task includes retry handling because package repository access can fail
+temporarily. It retries five times with a thirty-second delay.
+
+### Kernel and container networking
+
+The playbook configures the `overlay` and `br_netfilter` kernel modules and
+loads them immediately. It also enables the sysctls required for bridged
+traffic and IPv4 forwarding:
+
+```yaml
+- name: Configure Kubernetes networking sysctls
+  ansible.builtin.sysctl:
+    name: "{{ item.name }}"
+    value: "{{ item.value }}"
+    sysctl_file: /etc/sysctl.d/99-kubernetes.conf
+    state: present
+    reload: true
+  loop:
+    - name: net.bridge.bridge-nf-call-iptables
+      value: "1"
+    - name: net.bridge.bridge-nf-call-ip6tables
+      value: "1"
+    - name: net.ipv4.ip_forward
+      value: "1"
+```
+
+### containerd and chrony
+
+The playbook generates a default containerd configuration and changes it to use
+systemd cgroups. It also creates `/etc/containerd` before writing the
+configuration, since the directory is not present on the first run.
+
+```yaml
+- name: Ensure the containerd configuration directory exists
+  ansible.builtin.file:
+    path: /etc/containerd
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Configure containerd to use systemd cgroups
+  ansible.builtin.copy:
+    dest: /etc/containerd/config.toml
+    content: "{{ containerd_default_config.stdout | regex_replace('SystemdCgroup = false', 'SystemdCgroup = true') }}"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart containerd
+```
+
+The playbook configures chrony to use `P-FN-LOOKOUT` as the NTP source, then
+enables and starts both chrony and containerd.
+
+### Kubernetes packages
+
+The playbook configures the Kubernetes APT repository using the signing key and
+installs the pinned minor-series packages:
+
+```yaml
+- name: Install kubelet, kubeadm, and kubectl from the pinned minor series
+  ansible.builtin.apt:
+    name:
+      - kubelet
+      - kubeadm
+      - kubectl
+    state: present
+```
+
+The playbook holds the installed versions so that an unrelated package update
+does not silently change the Kubernetes version used by the cluster.
+
+The playbook runs with:
+
+```bash
+ansible-playbook --ask-become-pass playbooks/baseline.yaml
+```
+
+## Building and validating the Kubernetes cluster - cluster-bootstrap.yaml
+
+The `cluster-bootstrap.yaml` playbook initializes the control plane, installs
+Calico, joins the workers, and verifies that all three nodes become ready.
+
+### Initializing the control plane
+
+The playbook reads the installed kubeadm version and writes a kubeadm
+configuration to the control-plane node. The configuration uses the static
+control-plane address and the pod and service CIDRs from the inventory:
+
+```yaml
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: InitConfiguration
+localAPIEndpoint:
+  advertiseAddress: 10.1.1.1
+  bindPort: 6443
+nodeRegistration:
+  criSocket: unix:///run/containerd/containerd.sock
+  name: v-fn-controlplane
+---
+apiVersion: kubeadm.k8s.io/v1beta4
+kind: ClusterConfiguration
+kubernetesVersion: {{ kubeadm_version.stdout | trim }}
+networking:
+  podSubnet: {{ kubernetes_pod_cidr }}
+  serviceSubnet: {{ kubernetes_service_cidr }}
+  dnsDomain: cluster.local
+```
+
+The playbook checks for `/etc/kubernetes/admin.conf` before running
+`kubeadm init`, so it can run again without initializing the control plane a
+second time.
+
+### Installing kubeconfig files
+
+After initialization, the playbook copies `admin.conf` to the `ubuntu` user's
+`~/.kube/config` on the control-plane node.
+
+It also fetches a copy to the jumpbox as:
+
+```text
+~/.kube/flying-nimbus.conf
+```
+
+The `admin-tools.yaml` playbook copies that file to the jumpbox user's
+default `~/.kube/config` location.
+
+### Installing Calico
+
+`kubeadm` does not provide the pod network itself, so the playbook installs
+Calico as the cluster's CNI plugin to assign pod addresses and enable pod-to-pod
+communication. It uses the separate `172.16.0.0/16` pod network with BGP
+disabled and VXLAN cross-subnet encapsulation.
+
+The playbook downloads the Calico CRDs and Tigera Operator manifest for Calico
+`v3.33.0`. It then writes a small Calico installation resource with these
+settings:
+
+```yaml
+spec:
+  variant: Calico
+  calicoNetwork:
+    bgp: Disabled
+    ipPools:
+      - name: default-ipv4-ippool
+        blockSize: 26
+        cidr: 172.16.0.0/16
+        encapsulation: VXLANCrossSubnet
+        natOutgoing: Enabled
+        nodeSelector: all()
+```
+
+The playbook waits for the Tigera Operator to become ready, applies the
+installation resource, and waits for Calico to report as available.
+
+The operator is used here because it manages the open-source Calico
+installation. This does not mean that the project uses Tigera Enterprise.
+
+### Joining the workers
+
+Once the control plane and Calico are ready, the playbook generates a worker
+join command with kubeadm and uses it to join `v-fn-worker1` and
+`v-fn-worker2`.
+
+The worker join uses the containerd socket explicitly:
+
+```text
+unix:///run/containerd/containerd.sock
+```
+
+The playbook checks for `/etc/kubernetes/kubelet.conf` before joining each
+worker, which makes the worker portion safe to rerun.
+
+Finally, the playbook waits for all nodes to report `Ready` and displays the
+cluster node list with:
+
+```bash
+kubectl --kubeconfig /etc/kubernetes/admin.conf get nodes -o wide
+```
+
+The bootstrap playbook runs with:
+
+```bash
+ansible-playbook --ask-become-pass playbooks/cluster-bootstrap.yaml
+```
+
+## Installing jumpbox administration tools - admin-tools.yaml
+
+The `admin-tools.yaml` playbook runs locally to install the administration tools
+on `P-FN-LOOKOUT`. The desired outcome is to manage the cluster from the
+jumpbox after the remote-node configuration completes.
+
+### Installing kubectl
+
+The playbook configures the Kubernetes APT repository on the jumpbox, installs
+kubectl, and holds it at the installed patch level.
+
+### Installing Helm
+
+The same playbook checks whether Helm is already installed. When it is not
+present, the playbook downloads the pinned Helm archive, extracts it, and
+copies the binary to `/usr/local/bin/helm`.
+
+### Installing the persistent kubeconfig
+
+The goal is for kubectl to work after Ansible exits, without depending on a
+temporary environment variable. The playbook first verifies that the
+control-plane bootstrap has fetched:
+
+```text
+~/.kube/flying-nimbus.conf
+```
+
+It then copies that file to:
+
+```text
+~/.kube/config
+```
+
+That is the default kubeconfig path used by kubectl and Helm on the jumpbox.
+
+The administration-tools playbook runs with:
+
+```bash
+ansible-playbook --ask-become-pass playbooks/admin-tools.yaml
+```
+
+After it completes, kubectl and Helm are available for direct use from the
+jumpbox:
+
+```bash
+kubectl get nodes
+helm version
+```
+
+## Result
+
+At the end of these Ansible stages, the environment has:
+
+- Three configured Ubuntu Kubernetes VMs.
+- containerd installed and using systemd cgroups.
+- Kubernetes packages installed and held at their selected versions.
+- One initialized Kubernetes control plane.
+- Two joined worker nodes.
+- Calico providing pod networking.
+- kubectl and Helm installed on the jumpbox.
+- A persistent jumpbox kubeconfig at `~/.kube/config`.
+
+The later application deployment work uses this configured cluster as its
+starting point.

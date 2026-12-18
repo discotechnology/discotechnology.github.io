@@ -1,0 +1,220 @@
+---
+id: 07-ingress-control
+title: 07 — Ingress Control and MetalLB
+sidebar_label: 07 — Ingress Control and MetalLB
+sidebar_position: 8
+---
+
+# 07 — Ingress Control and MetalLB
+
+## What this part does
+
+The Kubernetes cluster needs a way to receive traffic from the network and
+direct that traffic to the correct application. This stage adds that external
+traffic path using MetalLB and Traefik.
+
+MetalLB provides the external virtual IP address for the cluster. Traefik
+receives the web traffic on that address and routes each request to the
+appropriate Kubernetes service based on its hostname.
+
+The two components handle separate parts of the request path:
+
+```text
+Client request:
+vote.nimbus.discotechnology.net
+      │
+      ▼
+MetalLB VIP: 10.1.1.10
+      │
+      ▼
+Traefik on ports 80 and 443
+      │
+      ▼
+Gateway API routes and Kubernetes services
+```
+
+## Why MetalLB is needed
+
+This cluster runs on local Proxmox infrastructure rather than in a cloud
+environment with a built-in load balancer. A Kubernetes `LoadBalancer` service
+therefore needs an external implementation that can allocate and advertise an
+address on the local network.
+
+MetalLB provides that implementation. It assigns the cluster VIP
+`10.1.1.10` to the Traefik service and advertises the address on VLAN 420 using
+Layer 2 announcements.
+
+## Why Traefik is needed
+
+MetalLB provides an address, but it does not understand HTTP hostnames or
+application routes. Traefik acts as the ingress controller that accepts traffic
+on ports 80 and 443 and uses Gateway API resources to route requests such as
+`vote.nimbus.discotechnology.net` and `result.nimbus.discotechnology.net` to
+the correct services.
+
+Using both components keeps the responsibilities separate: MetalLB exposes the
+service to the network, while Traefik controls how web requests enter the
+cluster.
+
+## Installing MetalLB - install-metallb.yaml
+
+The `install-metallb.yaml` playbook installs MetalLB with Helm and waits for
+the controller deployment to become ready.
+
+The playbook uses MetalLB chart version `0.16.2`:
+
+```yaml
+metallb_chart_version: "0.16.2"
+metallb_namespace: metallb-system
+metallb_release_name: metallb
+```
+
+After the chart is installed, the playbook applies the address pool and Layer 2
+advertisement from `files/metallb-config.yaml`.
+
+The address pool contains a single VIP:
+
+```yaml
+apiVersion: metallb.io/v1beta1
+kind: IPAddressPool
+metadata:
+  name: flying-nimbus-vip-pool
+  namespace: metallb-system
+spec:
+  addresses:
+    - 10.1.1.10/32
+```
+
+The Layer 2 advertisement is restricted to the two worker nodes:
+
+```yaml
+apiVersion: metallb.io/v1beta1
+kind: L2Advertisement
+metadata:
+  name: flying-nimbus-vip-advertisement
+  namespace: metallb-system
+spec:
+  ipAddressPools:
+    - flying-nimbus-vip-pool
+  nodeSelectors:
+    - matchLabels:
+        kubernetes.io/hostname: v-fn-worker1
+    - matchLabels:
+        kubernetes.io/hostname: v-fn-worker2
+```
+
+Restricting the advertisement to the workers keeps application ingress away
+from the control-plane node. It also matches the Traefik scheduling policy.
+
+The MetalLB resources are checked after installation:
+
+```bash
+kubectl get ipaddresspool,l2advertisement -n metallb-system
+```
+
+## Installing Traefik - install-traefik.yaml
+
+The `install-traefik.yaml` playbook installs the Gateway API CRDs, installs the
+Traefik Helm chart, and waits for the Traefik deployment to become ready.
+
+The playbook uses Gateway API standard CRDs version `v1.7.0` and Traefik chart
+version `43.0.0`:
+
+```yaml
+gateway_api_version: "v1.7.0"
+traefik_chart_version: "43.0.0"
+traefik_namespace: traefik
+traefik_release_name: traefik
+traefik_vip: 10.1.1.10
+```
+
+The Traefik values configure two replicas and prefer to place them on separate
+worker nodes. The service is explicitly configured as a `LoadBalancer` with
+the MetalLB VIP:
+
+```yaml
+deployment:
+  replicas: 2
+
+service:
+  spec:
+    type: LoadBalancer
+    loadBalancerIP: 10.1.1.10
+    externalTrafficPolicy: Cluster
+```
+
+Traefik exposes the standard web ports:
+
+```yaml
+ports:
+  web:
+    exposedPort: 80
+  websecure:
+    exposedPort: 443
+```
+
+The Traefik Gateway provider is enabled, and its status address is set to the
+same VIP:
+
+```yaml
+providers:
+  kubernetesGateway:
+    enabled: true
+    statusAddress:
+      ip: 10.1.1.10
+```
+
+The playbook waits for MetalLB to assign `10.1.1.10` to the Traefik service:
+
+```bash
+kubectl get service traefik -n traefik -o wide
+```
+
+## How requests reach the application
+
+The DNS records for the application hostnames point to the MetalLB VIP:
+
+| Hostname | Address |
+|---|---|
+| `vote.nimbus.discotechnology.net` | `10.1.1.10` |
+| `result.nimbus.discotechnology.net` | `10.1.1.10` |
+
+When a request arrives, MetalLB makes the VIP reachable on the local network.
+The Traefik service receives the request and checks the hostname. Gateway API
+route resources then select the Kubernetes service that should receive the
+request.
+
+This allows both application frontends to share one IP address while still
+using separate hostnames and backend services.
+
+## Verifying the ingress path
+
+The MetalLB installation is verified by checking its address pool and Layer 2
+advertisement:
+
+```bash
+kubectl get ipaddresspool,l2advertisement -n metallb-system
+```
+
+The Traefik service is verified by checking that its external address is the
+expected VIP:
+
+```bash
+kubectl get service traefik -n traefik -o wide
+```
+
+The Gateway API resources are checked with:
+
+```bash
+kubectl get gatewayclass,gateway -A
+```
+
+Finally, the application routes are tested through their hostnames:
+
+```bash
+curl http://vote.nimbus.discotechnology.net
+curl http://result.nimbus.discotechnology.net
+```
+
+At the end of this stage, the cluster has a single application VIP and a
+hostname-based ingress path for web traffic.

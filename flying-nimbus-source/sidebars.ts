@@ -19,7 +19,11 @@ const sidebars: SidebarsConfig = {
     '02-network-design',
     '03-jumpbox-setup',
     '04-data-platform',
-    '05-high-availability',
+    '05-terraform-implementation',
+    '06-ansible-part1',
+    '07-ingress-control',
+    '08-application-deployment',
+    '09-conclusion',
   ],
 };
 

@@ -1,0 +1,223 @@
+---
+id: 08-application-deployment
+title: 08 — Application Deployment
+sidebar_label: 08 — Application Deployment
+sidebar_position: 9
+---
+
+# 08 — Application Deployment
+
+## What this part does
+
+The Docker Example Voting App provides a small workload for validating the
+complete Kubernetes deployment path. Its official documentation describes the
+application architecture and component behavior in more detail; this section
+focuses on packaging the application as Kubernetes resources.
+
+[Read the official Docker Example Voting App documentation](https://github.com/dockersamples/example-voting-app).
+
+The `deploy-voting-app.yaml` playbook applies the application manifest, waits
+for each deployment to become ready, and displays the resulting Kubernetes
+resources.
+
+## Defining the application resources - voting-app.yaml
+
+The Kubernetes resources are stored in `voting-app.yaml`. In the historical
+Ansible layout, the file is placed in the `files` directory while the playbook
+that applies it remains in `playbooks`:
+
+```text
+ansible/
+├── ansible.cfg
+├── inventory/
+│   └── hosts.yaml
+├── files/
+│   └── voting-app.yaml
+└── playbooks/
+    └── deploy-voting-app.yaml
+```
+
+This separates the Kubernetes definition from the Ansible orchestration. The
+manifest describes the desired application state, while
+`deploy-voting-app.yaml` supplies the execution order, kubeconfig path, rollout
+checks, and verification commands.
+
+The manifest is a multi-document YAML file. Each document is separated by
+`---` and defines a Kubernetes resource. The file creates the `voting`
+namespace, application deployments, internal Services, a Gateway, and the
+HTTPRoutes used to expose the vote and result frontends through Traefik.
+
+The internal application components are represented by the following
+resources:
+
+| Component | Kubernetes resources | Purpose |
+|---|---|---|
+| `vote` | Deployment and Service | Accepts votes from users |
+| `result` | Deployment and Service | Displays voting results |
+| `worker` | Deployment | Moves votes from Redis to PostgreSQL |
+| `redis` | Deployment and Service | Temporarily stores incoming votes |
+| `db` | Deployment and Service | Stores processed voting results |
+
+### Defining a deployment and service
+
+Each application component is declared in the manifest with the Kubernetes
+resource types it needs. For example, the Redis deployment runs one replica:
+
+```yaml
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: redis
+  namespace: voting
+spec:
+  replicas: 1
+```
+
+The matching Service gives the deployment a stable internal DNS name. The
+worker and frontends use names such as `redis` and `db` instead of pod IP
+addresses, allowing Kubernetes service discovery to manage those connections.
+
+The current MVP uses PostgreSQL 15 Alpine and `emptyDir` storage for the
+database data directory. This keeps the demonstration deployment simple, but
+the database contents are tied to the lifetime of the pod and are not durable
+storage.
+
+```yaml
+containers:
+  - name: postgres
+    image: postgres:15-alpine
+```
+
+:::note
+
+The database credentials are currently supplied directly in the application
+manifest because this is a demonstration deployment. The application remains
+inside the private Kubernetes environment.
+
+:::
+
+## Defining the application routes in the manifest
+
+The same `voting-app.yaml` file creates a Gateway that uses the Traefik
+GatewayClass:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: voting-gateway
+  namespace: voting
+spec:
+  gatewayClassName: traefik
+  listeners:
+    - name: web
+      protocol: HTTP
+      port: 8000
+      allowedRoutes:
+        namespaces:
+          from: Same
+```
+
+The `vote` HTTPRoute connects the vote hostname to the vote Service:
+
+```yaml
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: vote
+  namespace: voting
+spec:
+  parentRefs:
+    - name: voting-gateway
+      sectionName: web
+  hostnames:
+    - vote.nimbus.discotechnology.net
+  rules:
+    - matches:
+        - path:
+            type: PathPrefix
+            value: /
+      backendRefs:
+        - name: vote
+          port: 80
+```
+
+The result route uses the same pattern with
+`result.nimbus.discotechnology.net` and the `result` Service.
+
+Traefik receives the external request on the MetalLB VIP and translates the
+hostname match into a request to the appropriate backend Service.
+
+## Deploying the application - deploy-voting-app.yaml
+
+The `deploy-voting-app.yaml` playbook runs locally on `P-FN-LOOKOUT` and uses
+the persistent kubeconfig at `~/.kube/config`.
+
+The playbook applies the manifest with server-side apply:
+
+```yaml
+- name: Apply the voting application manifests
+  ansible.builtin.command:
+    cmd: >-
+      kubectl --kubeconfig {{ kubeconfig_path }} apply --server-side
+      -f {{ voting_manifest_file }}
+```
+
+Server-side apply allows Kubernetes to track the fields managed by the
+manifest and makes repeated playbook runs predictable.
+
+After applying the manifest, the playbook waits for these deployments:
+
+- Redis
+- PostgreSQL
+- Worker
+- Vote frontend
+- Result frontend
+
+Each rollout uses a six-hundred-second timeout so image pulls and initial
+container startup have time to complete.
+
+The playbook then displays the application pods, services, Gateway, and
+HTTPRoutes:
+
+```bash
+kubectl --kubeconfig {{ kubeconfig_path }} --namespace voting \
+  get pods,services,gateway,httproute
+```
+
+## Running the deployment
+
+The application playbook runs with:
+
+```bash
+ansible-playbook --ask-become-pass playbooks/deploy-voting-app.yaml
+```
+
+The playbook runs locally, so the command is issued from the Ansible directory
+on `P-FN-LOOKOUT`.
+
+## Verifying the application
+
+The application resources are checked with:
+
+```bash
+kubectl get pods,services,gateway,httproute -n voting
+```
+
+The expected application routes are:
+
+```text
+http://vote.nimbus.discotechnology.net
+http://result.nimbus.discotechnology.net
+```
+
+The routes can also be tested from the jumpbox:
+
+```bash
+curl http://vote.nimbus.discotechnology.net
+curl http://result.nimbus.discotechnology.net
+```
+
+At the end of this stage, the application is reachable through the MetalLB VIP
+and Traefik, and the complete infrastructure-as-code workflow has produced a
+working Kubernetes-hosted application.

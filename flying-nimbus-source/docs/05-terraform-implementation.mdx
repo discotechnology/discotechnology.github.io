@@ -1,0 +1,340 @@
+---
+id: 05-terraform-implementation
+title: 05 — Creating VMs with Terraform
+sidebar_label: 05 — Creating VMs with Terraform
+sidebar_position: 6
+---
+
+# 05 — Creating VMs with Terraform
+
+## What this part does
+
+The first requirement is a reliable way to create the Kubernetes virtual
+machines in Proxmox. Creating them manually through the Proxmox web interface
+would make rebuilding the environment unnecessarily tedious.
+
+This stage uses OpenTofu to create the three Ubuntu VMs used by Flying Nimbus.
+The configuration uses Terraform-compatible `.tf` files, so it can also be
+used with Terraform if desired.
+
+The process is:
+
+1. Prepare the SSH key and Proxmox template.
+2. Configure the OpenTofu variables.
+3. Initialize and validate the project.
+4. Review and apply the plan.
+5. Verify the VMs and connect to them.
+
+## Before getting started
+
+OpenTofu runs from `P-FN-LOOKOUT`, since that is where the SSH key and project
+files are stored.
+
+The process requires:
+
+- Access to the Proxmox API.
+- An Ubuntu cloud-image template in Proxmox.
+- OpenTofu installed on the jumpbox.
+- An SSH key pair for the VM user.
+- The Proxmox management address and API token.
+
+The current Proxmox host is `P-FN-ONESTAR` at `192.168.255.2`.
+
+## Creating the SSH key
+
+The VMs use the `ubuntu` account. The key pair is generated on
+`P-FN-LOOKOUT`:
+
+```bash
+ssh-keygen -t ed25519 -f ~/.ssh/flying-nimbus
+```
+
+The key-generation command prompts for a passphrase. The private key stays on
+the jumpbox, while OpenTofu only needs the public key:
+
+```text
+~/.ssh/flying-nimbus.pub
+```
+
+The private key connects to the control-plane node:
+
+```bash
+ssh -i ~/.ssh/flying-nimbus ubuntu@10.1.1.1
+```
+
+## Preparing the Proxmox template
+
+The Ubuntu cloud image is uploaded to Proxmox and used to create template VM
+`9000`.
+
+The image used by Flying Nimbus is:
+
+```text
+noble-server-cloudimg-amd64.img
+```
+
+The template is available on the Proxmox host before OpenTofu runs. The VM
+definitions clone this template as full clones, so the source template remains
+unchanged when the Kubernetes VMs are created.
+
+The VM disk storage used by the current MVP is:
+
+```text
+local-lvm
+```
+
+## Configuring the provider
+
+The project uses the `bpg/proxmox` provider. The provider configuration is in
+`versions.tf` and `main.tf`.
+
+The important parts look like this:
+
+```hcl
+terraform {
+  required_providers {
+    proxmox = {
+      source  = "bpg/proxmox"
+      version = "~> 0.123.1"
+    }
+  }
+}
+
+provider "proxmox" {
+  endpoint  = var.proxmox_endpoint
+  api_token = var.proxmox_api_token
+  insecure  = var.proxmox_insecure
+}
+```
+
+The API token is supplied through a local variables file, and the token secret
+stays out of the repository.
+
+:::note
+
+The lab skips Proxmox certificate verification because the host uses its
+initial self-signed certificate. This is convenient for the lab, but the same
+setting is not appropriate outside of this controlled setup.
+
+:::
+
+## Setting the variables
+
+The example variables file is copied and edited locally:
+
+```bash
+cp terraform.tfvars.example terraform.tfvars
+```
+
+The important values are similar to these:
+
+```hcl
+proxmox_endpoint       = "https://192.168.255.2:8006/"
+proxmox_api_token      = "terraform@pve!OpenTofu=REDACTED"
+proxmox_node_name      = "P-FN-ONESTAR"
+template_vm_id         = 9000
+vm_disk_datastore      = "local-lvm"
+vm_bridge               = "vmbr0"
+vm_vlan_id              = 420
+vm_dns_server           = "192.168.100.10"
+vm_dns_domain           = "nimbus.discotechnology.net"
+ssh_public_key_path     = "~/.ssh/flying-nimbus.pub"
+cloud_init_username     = "ubuntu"
+```
+
+The real API token value is intentionally not shown here. The example above
+only shows the expected format.
+
+## Defining the Kubernetes nodes
+
+The three VM definitions are kept together in a local map in `main.tf`:
+
+```hcl
+locals {
+  kubernetes_vms = {
+    controlplane = {
+      vm_id     = 1001
+      name      = "v-fn-controlplane"
+      address   = "10.1.1.1/24"
+      memory_mb = 4096
+    }
+    worker1 = {
+      vm_id     = 1002
+      name      = "v-fn-worker1"
+      address   = "10.1.1.2/24"
+      memory_mb = 3072
+    }
+    worker2 = {
+      vm_id     = 1003
+      name      = "v-fn-worker2"
+      address   = "10.1.1.3/24"
+      memory_mb = 3072
+    }
+  }
+}
+```
+
+This gives the cluster the following layout:
+
+| Node | VM ID | vCPU | Memory | Disk | Address |
+|---|---:|---:|---:|---:|---|
+| `v-fn-controlplane` | 1001 | 2 | 4 GB | 32 GB | `10.1.1.1` |
+| `v-fn-worker1` | 1002 | 2 | 3 GB | 32 GB | `10.1.1.2` |
+| `v-fn-worker2` | 1003 | 2 | 3 GB | 32 GB | `10.1.1.3` |
+
+## Configuring the VM hardware
+
+Each VM is created as a full clone of VM `9000`:
+
+```hcl
+resource "proxmox_virtual_environment_vm" "kubernetes" {
+  for_each = local.kubernetes_vms
+
+  vm_id     = each.value.vm_id
+  name      = each.value.name
+  node_name = var.proxmox_node_name
+  started   = true
+
+  clone {
+    vm_id        = var.template_vm_id
+    full         = true
+    datastore_id = var.vm_disk_datastore
+  }
+
+  cpu {
+    cores = 2
+    type  = "x86-64-v2-AES"
+  }
+
+  memory {
+    dedicated = each.value.memory_mb
+  }
+
+  disk {
+    interface    = "scsi0"
+    datastore_id = var.vm_disk_datastore
+    size         = 32
+  }
+}
+```
+
+The CPU type is set explicitly because Calico fails when the VMs are presented
+with a CPU that does not support the required x86-64-v2 feature set.
+
+## Configuring networking
+
+The Kubernetes VMs use static addresses on VLAN 420. The initialization block
+passes the network settings to cloud-init:
+
+```hcl
+initialization {
+  datastore_id = var.vm_disk_datastore
+
+  dns {
+    servers = [var.vm_dns_server]
+    domain  = var.vm_dns_domain
+  }
+
+  ip_config {
+    ipv4 {
+      address = each.value.address
+      gateway = "10.1.1.254"
+    }
+  }
+}
+
+network_device {
+  bridge  = var.vm_bridge
+  model   = "virtio"
+  vlan_id = var.vm_vlan_id
+}
+```
+
+The network values are:
+
+| Setting | Value |
+|---|---|
+| Bridge | `vmbr0` |
+| VLAN | `420` |
+| Subnet | `10.1.1.0/24` |
+| Gateway | `10.1.1.254` |
+| DNS | `192.168.100.10` |
+| DNS domain | `nimbus.discotechnology.net` |
+
+DHCP is not enabled on this subnet, so the addresses must be supplied in the
+VM configuration.
+
+## Initializing the project
+
+From the project directory on `P-FN-LOOKOUT`, OpenTofu initializes the provider:
+
+```bash
+tofu init
+```
+
+The configuration is then validated:
+
+```bash
+tofu validate
+```
+
+The validation step checks the configuration structure before OpenTofu talks
+to Proxmox.
+
+## Reviewing and applying the plan
+
+OpenTofu generates a plan before making changes:
+
+```bash
+tofu plan
+```
+
+The plan shows three new virtual machines:
+
+- VM `1001`, `v-fn-controlplane`
+- VM `1002`, `v-fn-worker1`
+- VM `1003`, `v-fn-worker2`
+
+Once the plan matches the expected layout, `tofu apply` creates the VMs:
+
+```bash
+tofu apply
+```
+
+OpenTofu asks for confirmation before making changes. The plan is reviewed one
+more time and `yes` is entered after confirming that it is correct.
+
+## Verifying the VMs
+
+After `tofu apply` completes, the VMs are verified on their expected
+addresses:
+
+```bash
+ping -c 3 10.1.1.1
+ping -c 3 10.1.1.2
+ping -c 3 10.1.1.3
+```
+
+The control plane is then accessed with:
+
+```bash
+ssh -i ~/.ssh/flying-nimbus ubuntu@10.1.1.1
+```
+
+At this point, the VMs are provisioned but Kubernetes has not yet been
+configured. The Ansible playbooks handle the remaining operating-system and
+cluster setup.
+
+## Destroying and rebuilding the VMs
+
+Because the VM definitions are managed by code, the test cluster can be
+removed and recreated when needed:
+
+```bash
+tofu destroy
+tofu apply
+```
+
+This workflow is useful during development because it confirms that the
+environment can be rebuilt from the configuration instead of depending on
+manual changes in the Proxmox interface.
