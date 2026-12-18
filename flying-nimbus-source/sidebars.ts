@@ -15,9 +15,9 @@ import type {SidebarsConfig} from '@docusaurus/plugin-content-docs';
 const sidebars: SidebarsConfig = {
   projectDocumentationSidebar: [
     'overview',
-    '01-project-overview',
+    '01-assembling-hardware',
     '02-network-design',
-    '03-compute-platform',
+    '03-jumpbox-setup',
     '04-data-platform',
     '05-high-availability',
   ],

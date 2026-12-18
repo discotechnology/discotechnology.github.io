@@ -1,0 +1,82 @@
+---
+id: 01-assembling-hardware
+title: 01 — Assembling Hardware
+sidebar_label: 01 — Assembling Hardware
+sidebar_position: 2
+---
+
+# 01 — Assembling Hardware
+
+## Hardware Goals
+
+:::note
+
+At this stage of the project, we will assume that no concrete decisions about system design have been made yet.
+
+:::
+
+Before I could build any kind of system, I needed machines to run it on. I had a few ancient devices laying around the house from various old computers over the years, but nothing that was current or powerful enough for my usecase.
+
+Here were some of the considerations I used in terms of choosing what kind of hardware to obtain and what it might be used for:
+
+- At a minimum, one endpoint is needed - a physical host for Proxmox.
+- Ideally, there should be multiple Proxmox hosts for several reasons: redundancy, extra compute, better demonstration of system capabilities, and sufficient number of nodes to establish quorum.
+- Machines being considered as Proxmox hosts need a baseline of useability - 12 cores/logical threads, 16GB of RAM, 100GB of SSD hard disk space.
+- A simpler setup is better than a complicated setup for the minimum viable product of this demonstration.
+- Smaller machines are better than larger ones in terms of space and power consumption.
+- This setup should be as inexpensive as possible.
+
+## Obtaining Endpoints
+
+Using the above guidelines, I decided that the best and most economical way to get endpoints from the system would be to find secondhand devices, especially those previously used by businesses. Because space and power consumption are important factors in the workplace, and because businesses frequently strive to stay up to date with hardware, capable micro and small form factor PCs are readily available from secondhand sources like Amazon, eBay, or other marketplaces - often for under $300.
+
+Additionally, if you're an IT professional already or have some in your network, IT departments often just ewaste retired machines and are willing to part with them at little to no cost.
+
+The following are a few machines I'd recommend looking out for due to their availability, hardware capaibilities, and ease of support:
+
+- Dell Optiplex
+- HP ProDesk/EliteDesk
+- Lenovo ThinkCentre
+
+Luckily, my previous IT department at Mammoth Mountain Ski Area runs Dell Optiplex as their standard fleet machine, and had several retired endpoints available that they were willing to let me have for free! These machines, along with my iinital impressions of them, are listed below:
+
+| Model | Service Tag | Form Factor | CPU | RAM | Storage | Other | Boots? | Suitability | Comments |
+|---|---|---|---|---|---|---|---|---|---|
+| OptiPlex 3070 Core i3 | ****F13 | Micro | Intel Core i3-9100T, 3.10 GHz, 4 cores / 4 threads | 1× 4 GB DDR4 SODIMM, 1 empty slot | 1× M.2 128 GB SSD | 1× M.2 wireless NIC | Yes | Poor/Fair | Not enough specs to serve as host. Could be useful as a jumpbox or for parts. |
+| OptiPlex 3080 Core i5 | ****MH3 | Micro | Intel Core i5-10600T, 2.40 GHz, 6 cores / 12 threads | 1× 8 GB DDR4 SODIMM, 1 empty slot | None; empty M.2 slot | — | Yes | Fair/Good | CPU meets requirements, no SSD. |
+| OptiPlex 3080 Core i5 | ****SZ2 | Micro | Intel Core i5-8500T, 2.10 GHz, 6 cores / 6 threads | 1× 8 GB DDR4 SODIMM, 1 empty slot | 1× M.2 256 GB SSD | Boots to Windows 11 desktop with cached credentials | Yes | Fair | Could serve as a host in a pinch. SSD and RAM could be scavenged for another device. |
+| OptiPlex 3080 Core i5 | ****2G3 | Small Form Factor | Intel Core i5-10500, 3.10 GHz, 6 cores / 12 threads | 2× 8 GB DDR4 DIMM | 1× M.2 256 GB SSD, 1 empty SATA slot | — | Yes | Good | Ready to serve as a host without further modifications. |
+| OptiPlex 9020 Core i3 | ****B42 | Desktop | Unknown | 2× 8 GB DDR3 DIMM | None; 3 empty SATA bays | 2–3 pattern blink code indicating a possible memory, motherboard, or CPU fault | No | Poor | RAM may be worth saving, but the system is likely not worth repairing. |
+
+:::note
+
+I was also able to source a couple of Dell PowerEdge servers (an R420 and an R730) from some former coworkers. Although I'd love to get them up and running for other uses and they'd be great HCI hosts, this project will focus on smaller hardware.
+
+:::
+
+## Networking
+
+The networking needs for this system are pretty simple - I just need a router, a managed switch (as I will need to separate networking on for the Proxmox hosts from the virtual workloads) with at least enough ports for each endpoint, and basic firewalling to start.
+
+If I wanted to operate on a strict budget, I could probably build an [OPNSense](https://opnsense.org/) box out of one of the above for use as a router-on-a-stick, but decided to go with standalone networking for ease of design.
+
+I was able to source a couple of devices from former coworkers - a 24 port Cisco Catalyst 2960 switch and a SonicWall TZ300 with no security services. Ideally, I would have been able to get a 8- or 12-port switch, as the 2960 is definitely overkill and takes up a ton of space and power.
+
+The SonicWall TZ300 checks all the boxes I need for now - it can perform the routing and firewalling, and is able to have switching on interfaces (SonicWall calls this PortShielding). It's also very small and uses a minimum of power, unlike that bulky Catalyst.
+
+## Final Hardware Inventory
+
+I ended up taking the SSD and RAM out of the weaker Optiplex 3080 micro and moving it to the box with the better CPU to give it specs on-par with the Optiplex 3080 SFF. It would be nice at some point to add additional NICs to both of those devices, but for now, I will focus on a single ethernet connection to each host.
+
+The final hardware inventory is as follows:
+
+| Device | Role | Specifications |
+|---|---|---|
+| OptiPlex 3070 Micro | Jumpbox | 4 threads, 4 GB RAM, 128 GB SSD |
+| OptiPlex 3080 Micro | Proxmox Host | 12 threads, 16 GB RAM, 256 GB SSD |
+| OptiPlex 3080 SFF | Proxmox Host | 12 threads, 16 GB RAM, 256 GB SSD |
+| SonicWall TZ300 | Networking | 5× 1 Gb Ethernet interfaces |
+
+
+
+

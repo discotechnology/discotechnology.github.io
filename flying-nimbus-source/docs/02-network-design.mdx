@@ -1,10 +1,117 @@
 ---
 id: 02-network-design
-title: 02 — Network Design
-sidebar_label: 02 — Network Design
+title: 02 — System/Network Design
+sidebar_label: 02 — System/Network Design
 sidebar_position: 3
 ---
 
-# 02 — Network Design
+# 02 — System/Network Design
 
-Add the network design chapter here. Images can be stored beside this file or in `static/img` and embedded with Markdown.
+## Design Goals
+
+Before continuing on to further implementation details, I think its important to lay out some goals to work towards. The following represent the technical requirements I'll be working towards in the system design:
+
+- A Proxmox cluster needs to be created.
+- The system needs to be able to accessed and managed remotely from the jumpbox, with no external peripherals.
+- A functional Kubernetes cluster needs to be created within Proxmox.
+- VMs to host Kubernetes should be provisioned by Terraform (or in this case, [OpenTofu](https://opentofu.org/) - a community-supported fork of Terraform).
+- Post-deploy config of the VMs, including bootstrapping Kubernetes, should be performed by [Ansible](https://docs.ansible.com/).
+- Kubernetes needs to host at least one application reachable from the jumpbox.
+- The application should be reached over standard ports via a unique FQDN.
+
+## Machine Naming Conventions
+
+It should be easy to look at the hostname for any of the machines involved and determine its function - therefore, some sort of naming convention is required.
+
+Hostnames within the system will take on the following format:
+
+[Host Type]-[System]-[Description]
+
+The **Host Type** prefix categorizes hosts into three classifications: Physical, Virtual, and Networking.
+
+| Host Type | Prefix |
+|---|---|
+| Physical | P- |
+| Virtual | V- |
+| Networking | N- |
+
+For this project, there is only one **System** - Flying Nimbus. We'll abbreviate this as **FN** to distinguish it from other unrelated systems that may arise in other home projects (ie. OW for OtherWorld or MB for MotherBase).
+
+In a production world, **Description** would be a strict concise description of the host's function, like HOST01 or JUMPBOX. However, I decided to have an (extremely minor) amount of fun on a few hosts to keep it in line with the theme. So long as the names remind me well enough of their function at first glance, that's good enough for our purposes.
+
+With that in mind, here is the list of hostnames we'll be provisioning for the system:
+
+| Hostname | Function |
+|---|---|
+| `P-FN-LOOKOUT` | Jumpbox/Management |
+| `P-FN-ONESTAR` | Proxmox Host 1 |
+| `P-FN-TWOSTAR` | Proxmox Host 2 |
+| `N-FN-SONICWALL` | Routing/Switching/Firewall |
+| `V-FN-CONTROLPLANE` | Kubernetes control plane |
+| `V-FN-WORKER1` | Kubernetes worker node 1 |
+| `V-FN-WORKER2` | Kubernetes worker node 2 |
+
+## Network Design
+
+All of the networking is going to be performed by the SonicWall. This gives us a lot of different functionality in a compact place, but comes with a major limitation of available ports. This limitation also exists on the Proxmox hosts - both should be able to have a second NIC added, but as of now we will proceed with a single NIC each.
+
+:::note
+
+My initial thoughts on networking involved having the Proxmox environment as a closed system with no WAN access. Although this is a neat concept and could be done with a bit of effort, I didn't feel that the effort added alot to the project.
+
+:::
+
+The SonicWall can access the WAN through an ethernet connection into my home LAN. The SonicWall's default WAN zone rules prevent WAN -> LAN access, so no other devices on my home network will be able to access the system for now. Even if this is something that I wanted, it would necessitate reconfiguration of the home network's primary router to route traffic into the system, and I'd like to avoid that for now.
+
+This will necessitate remote access to the jumpbox. Fortunately, since the jumpbox has internet access through the SonicWall's WAN zone, I can add it to a [Tailscale](https://tailscale.com/) Tailnet and access it securely from my primary computer.
+
+I felt that the jumpbox LAN, Proxmox host network, and Proxmox internal virtual subnet should be logically separated for ease of logical management and precise firewall control in the future if the need arises. For now, all of these subnets will be placed in the standard LAN zone.
+
+The jumpbox is the only host in its network, which takes up the X0 interface of the SonicWall.
+
+For the Proxmox hosts, I needed to PortShield two interfaces together (X2 and X3) to allow for layer 2 communication between them in their subnet. The internal virtual environment can be set up as a subinterface of the parent X2 interface on VLAN 420, and will be presented to both interfaces via the PortShield.
+
+Altogether, here is the current SonicWall interface configuration:
+
+![SonicWall Interfaces](/img/sonicwall-interfaces.png)
+
+## Proxmox Limitations
+
+While there should be enough compute available between the hosts I've assembled, the current configuration is not desirable for a robust cluster.
+
+For one, neither of the hosts have multiple NICs, which means that any data, storage, or HA traffic would go over the same connection. I only have 1Gb copper links available, so that's not ideal to begin with.
+
+Each host has a decent amount of local NVMe storage available, and I don't have an external node that I can use for Ceph, so we will stick with local storage in order to optimize what we have available.
+
+In addition, I have an even number of hosts, which makes HA a challenge due to inability to gain quorum. It is technically possible to do this by setting up corosync on the jumpbox and using that as a witness, but for now, we'll leave HA out of scope.
+
+I do still think it is worth setting up both hosts as a cluster - the combined compute available still allows me to host a decent number of applications, and the ability to live-migrate VMs, or build them anywhere on the cluster, will be good for demonstration purposes.
+
+## DNS
+
+To achieve clean internal name resolution (as opposed to using a host file on every system), I'll need to set up DNS.
+
+I knew I was going to be setting up my own custom domain for this website, so I went ahead and registered **discotechnology.net** at [Porkbun](https://porkbun.com/). I found their platform to be extermely easy to work with for a setup like this, as they have easy to manage DNS and a free wildcard certificate.
+
+Everything internally can go on a subdomain of discotechnology.net, so I can have piece of mind that no one else would be able to use it elsewhere and have ease of certificate trust without having to set up my own CA.
+
+To that end, I decided to go with **nimbus.discotechnology.net** as the internal domain.
+
+All that is needed to have good name resolution for the entire system is to have all hosts point to P-FN-LOOKOUT (192.168.100.10) for DNS and set up a zone for nimbus.discotechnology.net there using [BIND 9](https://www.isc.org/bind/).
+
+:::note
+
+In order to have proper DNS suffixing on the P-FN-LOOKOUT, I needed to have systemd-resolved running - otherwise, netplan has no place to put the suffix as there's no resolv.conf.
+
+I found various documentation that suggested running BIND and resolved at the same time could cause issues with external port availability on UDP 53, but did not run into any issues in practice.
+
+:::
+
+## Demonstration App 
+
+For ease of testing, I'll be deploying the [Docker Voting App](https://bday2021.play-with-docker.com/voting-app/). The linked guide has a great explanation and diagrams of the app, so I will avoid repeating them here.
+
+This app will be useful to test with because it is extremly simple to verify that it's working, and it will serve as a good demonstration of the system's capability of presenting multiple app frontends via the same IP over standard ports.
+
+
+

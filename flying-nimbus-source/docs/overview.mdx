@@ -1,17 +1,45 @@
 ---
 id: overview
-title: Project Documentation
-sidebar_label: Project Documentation
+title: Project Overview
+sidebar_label: Project Overview
 sidebar_position: 1
-pagination_next: 01-project-overview
+pagination_next: 01-assembling-hardware
 ---
 
-# Project Documentation
+# Flying Nimbus Project Overview
 
-> Replace this introduction with the overview copy for the completed Flying Nimbus project.
+## What is Flying Nimbus?
 
-This page is the starting point for the documentation. Use it to introduce the project, explain its purpose, and orient readers before they begin the numbered chapters.
+Flying Nimbus is a demonstration build of a small private cloud system on [Proxmox Virtual Environment](https://www.proxmox.com/en/products/proxmox-virtual-environment/overview), which would be analogous to something like VMWare or Nutanix (or even, increasingly, Proxmox) in an enterprise-grade environment.
+
+The full environment consists of a small two-node Proxmox cluster, a jumpbox to remotely access the system and manage the environment, and a firewall/router to provide networking.
+
+Within the cluster is a simple Kubernetes cluster, built using [Ubuntu](https://ubuntu.com/) 24.04 cloud-init images and consisting of three nodes - one control-plane and two workers. Any number of applications could be hosted within Kubernetes, but this project will focus on a publicly available demonstration app that I will detail in a later section.
+
+In addition, an imporant part of the scope of this project is to provision as much of the environment using infrastructure-as-code whenever possible. All of the files involved with the infrastructure-as-code piece can be found at the [Flying Nimbus Github repository](https://github.com/discotechnology/flying-nimbus).
+
+A logical/network diagram of the system can be found below:
+
+![Flying Nimbus Logical Diagram](/img/nimbus-diagram-dark.png)
+
+## Why build Flying Nimbus?
+
+My primary motivation for undertaking this project was to serve as a Capstone for my Bachelor of Science degree in Computer Science at CSUMB.
+
+As an infrastructure professional, I'm more interested in designing systems and platforms than traditional full-stack development (at least at the current phase of my career). However, although I have plenty of opportunity to work with these technologies in the workplace, I don't have the freedom to experiment and learn on my own terms the way I can in an environment that I've completely built and managed on my own.
+
+In addition, projects in the homelab space can be intimidating, have high startup costs, and have a steep learning curve. My hope is that Flying Nimbus can serve as a framework for anyone interested in getting involved with these technologies at home to use as a starting point and build off of.
 
 ## How to use this guide
 
-The chapters are arranged in the order in which the project was designed and built. Use the navigation controls at the bottom of each page to move through the sequence.
+The sections in this guide follow the order in which the project was designed and built. Each section will contain a major stage of the project and show the the decisions made and steps taken to complete that phase at a high level. I'd recommend referring to the relevant portions of the repository for more precise implementation details in terms of actual code.
+
+## Learning Resources
+
+Throught the project process, I found the following learning resources to be especially valuable:
+
+- [KodeKloud](https://kodekloud.com/) - I found KodeKloud extremely helpful for learning and getting hands-on experience with Docker/containers, Kubernetes, Terraform, and Ansible. Subscriptions can be a bit pricey, but there are frequent sales and individual courses are sometimes on sale in other platforms. I found it to be an extremely worthwhile investment.
+- [Reddit - r/homelab](https://www.reddit.com/r/homelab/) - Reddit in general is always helpful, but the r/homelab community in particular has a lot of great info and ideas to help get started with.
+- [Open AI GPT-5.6 Luna](https://chatgpt.com/) - I don't think this should be used as a primary learning resource, but I have to acknowledge its helpfulness in terms of requirements gathering, code assistance, and project organization.
+- [Kubernetes the hard way](https://github.com/kelseyhightower/kubernetes-the-hard-way) - A great classic guide to bootstrapping Kubernetes (mostly) by hand. I thought the lessons learned by following this guide made the implementation of Kubernetes in Ansible far easier to configure and understand.
+- Don't forget about good ol' vendor documentation. [Proxmox](https://pve.proxmox.com/pve-docs/), [Terraform](https://developer.hashicorp.com/terraform/docs), and [Ansible](https://docs.ansible.com/) have extensive documentation available.
