@@ -99,14 +99,6 @@ To that end, I decided to go with **nimbus.discotechnology.net** as the internal
 
 All that is needed to have good name resolution for the entire system is to have all hosts point to P-FN-LOOKOUT (192.168.100.10) for DNS and set up a zone for nimbus.discotechnology.net there using [BIND 9](https://www.isc.org/bind/).
 
-:::note
-
-In order to have proper DNS suffixing on the P-FN-LOOKOUT, I needed to have systemd-resolved running - otherwise, netplan has no place to put the suffix as there's no resolv.conf.
-
-I found various documentation that suggested running BIND and resolved at the same time could cause issues with external port availability on UDP 53, but did not run into any issues in practice.
-
-:::
-
 ## Demonstration App 
 
 For ease of testing, I'll be deploying the [Docker Voting App](https://bday2021.play-with-docker.com/voting-app/). The linked guide has a great explanation and diagrams of the app, so I will avoid repeating them here.

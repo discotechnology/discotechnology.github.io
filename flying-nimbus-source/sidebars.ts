@@ -18,7 +18,7 @@ const sidebars: SidebarsConfig = {
     '01-assembling-hardware',
     '02-network-design',
     '03-jumpbox-setup',
-    '04-data-platform',
+    '04-proxmox-installation',
     '05-terraform-implementation',
     '06-ansible-part1',
     '07-ingress-control',

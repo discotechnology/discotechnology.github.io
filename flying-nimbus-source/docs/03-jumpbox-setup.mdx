@@ -5,6 +5,245 @@ sidebar_label: 03 — Jumpbox Setup
 sidebar_position: 4
 ---
 
-# 03 — Jumpbox Setup
+## Preparing the physical systems
 
-Add the compute platform chapter here.
+Before installing the operating systems, I wiped all hosts, including the Proxmox hosts, using the
+`Data Wipe` option in the Dell BIOS. This provided a clean starting point for
+the project.
+
+Unfortunately, my home router is not in a convenient location to set up the peripherals, like a monitor and keyboard, that I'd need to complete the setup of the hosts.
+Thefore, I chose to complete the initial configurations on my dining room table. The location
+did not have a practical wired internet connection, so I used my laptop's
+Wi-Fi or the jumpbox's Wi-Fi whenever an installation or update required
+internet access.
+
+My son was less than impressed by this setup.
+
+![Flying Nimbus Configuration Setup](/img/nimbus-messy.png)
+
+## Installing Ubuntu Desktop
+
+I installed Ubuntu 24.04 Desktop on `P-FN-LOOKOUT`. I chose Ubuntu because it
+is free, has a large and well-supported package repository, and has extensive
+documentation and community support. GNOME also provides a familiar graphical
+environment and native remote-desktop support. My existing experience with
+Ubuntu made it a practical choice for the administration system.
+
+I downloaded the Ubuntu ISO on my laptop and used [Rufus](https://rufus.ie/)
+to create a bootable USB drive. I then booted the jumpbox from the USB drive
+and completed the standard Ubuntu installation.
+
+## Choosing the network layout
+
+I decided on the main network segments and static host addresses while setting
+up the jumpbox and Proxmox hosts. Keeping management traffic separate from VM
+traffic makes the environment easier to understand and administer.
+
+| Network or system | Address or range | Purpose |
+|---|---|---|
+| Jumpbox management network | `192.168.100.0/24` | Jumpbox access and local services |
+| `P-FN-LOOKOUT` | `192.168.100.10` | Jumpbox and DNS server |
+| Proxmox management network | `192.168.255.0/24` | Proxmox host management |
+| `P-FN-ONESTAR` | `192.168.255.2` | Proxmox host 1 |
+| `P-FN-TWOSTAR` | `192.168.255.3` | Proxmox host 2 |
+| Kubernetes VM network | VLAN 420, `10.1.1.0/24` | VM network |
+| Kubernetes gateway | `10.1.1.254` | VM default gateway |
+
+I reserved `10.1.1.1`, `10.1.1.2`, and `10.1.1.3` for the three planned
+Kubernetes VMs. DHCP is not enabled on this subnet, so the addresses are
+assigned statically.
+
+## Enabling remote access with Tailscale
+
+I installed [Tailscale](https://tailscale.com/) on `P-FN-LOOKOUT` and my
+laptop, then signed both systems in to the same Tailnet. This gives me a
+private connection to the jumpbox without requiring WAN port forwarding or
+physical peripherals.
+
+On Ubuntu, I installed the Tailscale client with:
+
+```bash
+curl -fsSL https://tailscale.com/install.sh | sh
+sudo tailscale up
+```
+
+After doing the same on my laptop, the rest of the configuration takes place in the Tailscale console online, where IP addresses and ACLs between the hosts are automatically configured. It's extremely easy to work with, and I recommend it for almost all internal remote access needs.
+
+## Enabling Ubuntu's native RDP service
+
+Ubuntu Desktop includes GNOME Remote Desktop. I enabled it from `Settings`,
+under `System` and `Remote Desktop`, and configured Remote Login for my Ubuntu
+account.
+
+I connect from my laptop to the Tailscale address of `P-FN-LOOKOUT` using an
+RDP client. This gives me a normal Ubuntu desktop session while the jumpbox
+itself remains without dedicated peripherals.
+
+## Installing Bind9 for local DNS
+
+I installed Bind9 on `P-FN-LOOKOUT` so that we can use pretty name resolution for all of the hosts and services in the cluster:
+
+```bash
+sudo apt update
+sudo apt install -y bind9 bind9-utils
+```
+
+I configured the forward zone `nimbus.discotechnology.net` as a primary zone:
+
+```text
+zone "nimbus.discotechnology.net" {
+    type master;
+    file "/etc/bind/zones/db.nimbus.discotechnology.net";
+};
+```
+
+I placed the zone file in `/etc/bind/zones/`, checked the configuration, and
+enabled the service:
+
+```bash
+sudo mkdir -p /etc/bind/zones
+sudo named-checkconf
+sudo named-checkzone nimbus.discotechnology.net \
+  /etc/bind/zones/db.nimbus.discotechnology.net
+sudo systemctl enable --now bind9
+```
+
+The forward zone contains the physical systems, network device, planned VMs,
+and application address:
+
+```zone
+; Flying Nimbus forward zone
+; Zone: nimbus.discotechnology.net
+; Primary DNS server: P-FN-LOOKOUT (192.168.100.10)
+
+$ORIGIN nimbus.discotechnology.net.
+$TTL 300
+
+@ IN SOA p-fn-lookout.nimbus.discotechnology.net. hostmaster.discotechnology.net. (
+    2026113001 ; serial: YYYYMMDDnn
+    3600       ; refresh
+    900        ; retry
+    1209600    ; expire
+    300        ; negative cache TTL
+)
+
+@ IN NS p-fn-lookout.nimbus.discotechnology.net.
+
+; Physical hosts
+p-fn-lookout  IN A 192.168.100.10
+p-fn-onestar  IN A 192.168.255.2
+p-fn-twostar  IN A 192.168.255.3
+
+; Network device: X0 management address only
+n-fn-sonicwall IN A 192.168.100.254
+
+; Flying Nimbus Kubernetes VMs
+v-fn-controlplane IN A 10.1.1.1
+v-fn-worker1      IN A 10.1.1.2
+v-fn-worker2      IN A 10.1.1.3
+
+; Flying Nimbus application VIP
+vote              IN A 10.1.1.10
+result            IN A 10.1.1.10
+```
+
+I only needed a forward zone for this lab. I did not create a reverse zone
+because none of the planned workflows require reverse DNS.
+
+## Configuring systemd-resolved and netplan
+
+The graphical network editor handled basic connectivity, but I was not able to
+use it to reliably set the DNS search suffix I wanted, which would have necessitated me typing out the entire FQDN anytime I wanted to access hosts. 
+
+Instead, I was able to use netplan apply to set the search suffix. This required the setup of systemd-resolved in order to create a real location for resolv.conf, which points at a dead symlink instead if not running.
+
+:::note
+
+I found various documentation that suggested running BIND and resolved at the same time could cause issues with external port availability on UDP 53, but did not run into any issues in practice.
+
+:::
+
+I enabled the resolver and its local stub configuration:
+
+```bash
+sudo systemctl enable --now systemd-resolved
+sudo ln -sf /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+```
+
+I then configured Netplan to use Bind9 and the project search domain:
+
+```yaml
+network:
+  version: 2
+  renderer: NetworkManager
+  ethernets:
+    <jumpbox-interface>:
+      dhcp4: true
+      nameservers:
+        addresses:
+          - 192.168.100.10
+        search:
+          - nimbus.discotechnology.net
+```
+
+I applied and checked the configuration with:
+
+```bash
+sudo netplan try
+sudo netplan apply
+resolvectl status
+```
+
+## Installing Visual Studio Code
+
+I installed Visual Studio Code for editing configuration files, documentation,
+and application code. The integrated terminal is also useful for running the
+commands used to manage the environment.
+
+On Ubuntu Desktop, I installed it with:
+
+```bash
+sudo snap install code --classic
+```
+
+## Installing OpenTofu
+
+I chose OpenTofu for the infrastructure-as-code portion of the project. It
+uses Terraform-compatible `.tf` files and provider workflows, which lets me
+use the existing Terraform ecosystem while keeping the project on a
+community-driven, open-source tool.
+
+OpenTofu is also a good fit because it is maintained under the Linux
+Foundation and avoids making the project dependent on the licensing changes
+associated with newer Terraform releases.
+
+I followed the official [OpenTofu installation instructions for Debian and Ubuntu](https://opentofu.org/docs/intro/install/deb/):
+
+```bash
+curl --proto '=https' --tlsv1.2 -fsSL \
+  https://get.opentofu.org/install-opentofu.sh \
+  -o install-opentofu.sh
+chmod +x install-opentofu.sh
+./install-opentofu.sh --install-method deb
+rm -f install-opentofu.sh
+tofu version
+```
+
+## Installing Ansible
+
+I installed Ansible to handle repeatable configuration after the virtual
+machines are created. It lets me keep system configuration and cluster setup
+in version-controlled playbooks instead of repeating the same commands by
+hand.
+
+I installed it from the Ubuntu package repository:
+
+```bash
+sudo apt update
+sudo apt install -y ansible
+ansible --version
+```
+
+At the end of this stage, `P-FN-LOOKOUT` provides the remote desktop, local DNS,
+source-code editor, OpenTofu installation, and Ansible installation needed for
+the rest of the Flying Nimbus project.

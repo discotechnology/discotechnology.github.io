@@ -1,0 +1,158 @@
+---
+id: 04-proxmox-installation
+title: 04 — Proxmox Installation
+sidebar_label: 04 — Proxmox Installation
+sidebar_position: 5
+---
+
+# 03 — Proxmox Installation
+
+## Configuring the SonicWall
+
+Before configuring the Proxmox hosts, I needed set up the SonicWall according to the
+network design for Flying Nimbus. Since most of the configuration for Proxmox is done in the web GUI, I needed to set up the networking ahead of time to make sure that the jumpbox could reach it after installation.
+
+The important network decisions were:
+
+- X0 provides the jumpbox network at `192.168.100.254/24`.
+- X2 provides the Proxmox management network at `192.168.255.254/24`.
+- VLAN 420 on X2 provides the VM network at `10.1.1.254/24`.
+- X3 remains shielded to X2.
+- The firewall allows the internal traffic needed for administration while
+  keeping unsolicited WAN-to-LAN access blocked.
+
+There was no standalone switch available, so the management and VM traffic
+used the available network connection during this stage.
+
+## Installing Proxmox on the first host
+
+I downloaded the Proxmox VE ISO on my laptop and used
+[Rufus](https://rufus.ie/) to create a bootable USB drive, initially using
+Rufus's standard ISO mode.
+
+I booted `P-FN-ONESTAR` from the USB drive and selected the graphical Proxmox
+installer. The installer initially started normally and displayed its GUI,
+but the actual installation stalled immediately. It repeatedly reported that
+it could not find a bootable drive on the USB media.
+
+I fixed the USB problem by recreating the installation media in Rufus using
+`DD Image` mode instead of the default ISO mode. After the USB was re-created,
+the installation media was discovered correctly.
+
+The installer then reported that it could not find a hard disk on the host. I
+opened the BIOS and changed the NVMe/SATA storage configuration from `RAID` to
+`AHCI`. After that change, the installer detected the internal drive and the
+installation completed normally.
+
+## Installing Proxmox on the second host
+
+I used the corrected USB drive to install Proxmox on `P-FN-TWOSTAR`. The
+installation completed normally on the second host.
+
+For both hosts, I installed Proxmox to the internal SSD and supplied the basic
+host settings during installation. The management addresses were assigned as
+follows:
+
+| Host | Management address |
+|---|---|
+| `P-FN-ONESTAR` | `192.168.255.2/24` |
+| `P-FN-TWOSTAR` | `192.168.255.3/24` |
+
+Both hosts use `192.168.255.254` as their gateway and `192.168.100.10` as the
+DNS server. The Proxmox web interface is available on each host over HTTPS at
+port `8006`.
+
+## Choosing the storage layout
+
+The Proxmox installer offered a choice between an LVM-thin pool and native
+ZFS storage. Because I considered Proxmox HA an optional enhancement at the
+time, I chose LVM-thin for the initial installation.
+
+That decision made later ZFS experimentation less convenient. Adding ZFS
+after the host is already in service means either placing it on top of the
+existing layout or reinstalling the host. If I were starting over, I would
+choose native ZFS during the initial installation.
+
+## Creating the Proxmox cluster
+
+After both hosts were installed, I created the Proxmox cluster through the web
+interface. The basic process was:
+
+1. Confirm that both hosts had unique hostnames, static management addresses,
+   gateways, DNS settings, and synchronized clocks.
+2. From `P-FN-ONESTAR`, open `Datacenter` and `Cluster`, select `Create
+   Cluster`, provide the cluster name, select the management network link, and
+   create the cluster.
+3. From the new cluster view, open the join information and copy the details
+   needed by the second host.
+4. On `P-FN-TWOSTAR`, open `Datacenter` and `Cluster`, select `Join Cluster`,
+   enter the join information, and complete the join operation.
+5. Return to the cluster view and confirm that both hosts appear as nodes and
+   that the cluster reports quorum.
+
+I also configured `vmbr0` as a VLAN-aware bridge on both hosts. This allows
+the bridge to carry the tagged VLAN 420 traffic for the virtual machines while
+the Proxmox management network continues to use the same physical connection.
+The VLAN-aware bridge is what allows the internal management and VM networks
+to remain logically separated without requiring an additional physical NIC or
+switch.
+
+My first cluster-creation attempt had time-synchronization problems. I
+configured the hosts to use `192.168.100.10` on the jumpbox as their NTP
+source, with the jumpbox providing time through chrony, and then repeated the
+cluster setup. The cluster creation completed after the hosts were
+synchronized.
+
+The two hosts currently share the same management network for cluster traffic.
+The more advanced HA and shared-storage work is outside the scope of the
+initial implementation.
+
+## Creating the administrative user
+
+I created a dedicated administrative identity so I would not need to use the
+root account for every task. I kept the username out of the documentation and
+and assigned it the permissions needed for routine virtual-machine, storage,
+and network administration. The account is more limited than root and does
+not have unrestricted access to every system-level operation.
+
+## Loading the cloud-init template
+
+Loading .iso files into Proxmox works fine for spinning up VMs by hand, but is not sufficient for Terraform to create VMs with.
+
+In order to do so, I created a cloud-init template on host one that the Terraform process could clone from. Using cloud-init allows Terraform to pass important information that the VM can configure itself with at first boot, like usernames and SSH keys. It also ensures that a lot of the basic required packages needed for a variety of functions will already be included on the template.
+
+The technical details for preparing and using the template are covered in the
+[official Proxmox Cloud-Init documentation](https://pve.proxmox.com/wiki/Cloud-Init_Support). I followed this guide's instructions closely, even using the vame VM ID (9000) for the template on host one.
+
+## Completing the initial setup
+
+After the installations finished, I connected to each Proxmox web interface
+from the jumpbox. I used the interfaces to confirm that both hosts were
+reachable, that the installed disks were available, and that the hostnames and
+management addresses were correct. I also confirmed that `vmbr0` was available
+for the planned VM network and that VLAN 420 could be used on that bridge.
+
+At the end of this stage, both physical hosts were running Proxmox VE and were
+ready for the remaining Flying Nimbus configuration.
+
+## Moving the system into its current location
+
+After the initial setup was complete, I moved the systems from my dining room
+table to their current location connected to my home router. I powered the
+systems down cleanly, moved them one at a time, and reconnected them according
+to the network design.
+
+Once everything was connected, I powered on the network equipment, jumpbox,
+and Proxmox hosts. The entire setup currently sits on a single power strip connected directly to a wall outlet. In the future, I'd like to add a battery backup into this setup (as well as a proper rack for these and other future devices). 
+
+I then validated the remote-access path from my laptop by
+checking the Tailscale connection and opening an RDP session to
+`P-FN-LOOKOUT`. From the jumpbox, I confirmed that both Proxmox web interfaces
+were reachable at their management addresses.
+
+This confirmed that the system could be managed remotely from its permanent
+location without needing local peripherals.
+
+![Nimbus Current Rack](/img/nimbus-clean.png)
+
+
